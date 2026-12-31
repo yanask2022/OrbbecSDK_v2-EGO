@@ -43,7 +43,7 @@ jobs:
           python3 - <<'PY'
           import base64, hashlib, pathlib
           data = base64.b64decode(pathlib.Path('ios-probe-source.b64').read_text().strip(), validate=True)
-          expected = 'b5609daaec453752b8465d75ba5b6339db574083640ad73fa5de822fd4d38219'
+          expected = 'd7df5e7567960a383f89a9332c402b5986eb9b61c9415a0b87b1aa3c84e69c50'
           actual = hashlib.sha256(data).hexdigest()
           if actual != expected:
               raise SystemExit('Probe source archive checksum mismatch')
