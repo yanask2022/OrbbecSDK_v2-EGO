@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   device-build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 60
     env:
       IOS_CODESIGN: 'OFF'
