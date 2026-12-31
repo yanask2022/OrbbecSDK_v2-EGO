@@ -1,6 +1,12 @@
 name: EGO iOS SDK and probe
 on:
   workflow_dispatch:
+    inputs:
+      sdk_run_id:
+        description: 'Optional successful SDK artifact run from this repository'
+        required: false
+        type: string
+        default: ''
   push:
     paths:
       - '.github/workflows/ios-ego.yml'
@@ -13,6 +19,7 @@ on:
       - 'CMakeLists.txt'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: ego-ios-${{ github.ref }}
   cancel-in-progress: true
@@ -36,7 +43,7 @@ jobs:
           python3 - <<'PY'
           import base64, hashlib, pathlib
           data = base64.b64decode(pathlib.Path('ios-probe-source.b64').read_text().strip(), validate=True)
-          expected = 'bdba45f91e6d995bb6e90c79b59a7c030eac5f84a7b03620c61769e163c365b4'
+          expected = 'b5609daaec453752b8465d75ba5b6339db574083640ad73fa5de822fd4d38219'
           actual = hashlib.sha256(data).hexdigest()
           if actual != expected:
               raise SystemExit('Probe source archive checksum mismatch')
@@ -62,7 +69,26 @@ jobs:
           set -euo pipefail
           xcrun clang++ -std=c++14 -Wall -Wextra ios/EGOProbe/tests/h264_nal_test.cpp -o /tmp/ego-h264-test
           /tmp/ego-h264-test | tee ci-logs/h264-tests.log
+      - name: Verify SDK source before artifact reuse
+        if: inputs.sdk_run_id != ''
+        shell: bash
+        env:
+          SDK_REUSE_RUN: ${{ inputs.sdk_run_id }}
+        run: |
+          set -euo pipefail
+          test "$SDK_REUSE_RUN" = '52949895400'
+          git diff --exit-code 589910b33e8e151b19e6ddbfd727995d13d30eb8 HEAD -- CMakeLists.txt cmake 3rdparty src include extensions scripts
+          echo 'SDK built from commit 589910b33e8e151b19e6ddbfd727995d13d30eb8' | tee ci-logs/sdk-provenance.txt
+      - name: Restore verified SDK artifact
+        if: inputs.sdk_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: EGO-iOS-SDK-2
+          run-id: ${{ inputs.sdk_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: .
       - name: Build upstream iPhoneOS SDK without signing
+        if: inputs.sdk_run_id == ''
         shell: bash
         run: |
           set -euo pipefail
