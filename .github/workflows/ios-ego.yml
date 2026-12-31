@@ -1,0 +1,121 @@
+name: EGO iOS SDK and probe
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/ios-ego.yml'
+      - 'ios/**'
+      - 'ios-probe-source.b64'
+      - 'scripts/**'
+      - 'src/**'
+      - 'include/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+permissions:
+  contents: read
+concurrency:
+  group: ego-ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  device-build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      IOS_CODESIGN: 'OFF'
+      BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Extract versioned probe source package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-logs
+          python3 - <<'PY'
+          import base64, hashlib, pathlib
+          data = base64.b64decode(pathlib.Path('ios-probe-source.b64').read_text().strip(), validate=True)
+          expected = 'bdba45f91e6d995bb6e90c79b59a7c030eac5f84a7b03620c61769e163c365b4'
+          actual = hashlib.sha256(data).hexdigest()
+          if actual != expected:
+              raise SystemExit('Probe source archive checksum mismatch')
+          pathlib.Path('ios-probe-source.zip').write_bytes(data)
+          print('Verified probe source archive SHA256:', actual)
+          PY
+          shasum -a 256 ios-probe-source.zip | tee ci-logs/probe-source-sha256.txt
+          unzip -q -o ios-probe-source.zip -d .
+      - name: Record toolchain and install compatible CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-logs ci-output
+          git rev-parse HEAD | tee ci-logs/source-commit.txt
+          xcodebuild -version | tee ci-logs/xcode.txt
+          xcrun --sdk iphoneos --show-sdk-version | tee ci-logs/iphoneos-sdk.txt
+          python3 -m venv .ci-tools
+          .ci-tools/bin/pip install 'cmake==3.31.6'
+          echo "$GITHUB_WORKSPACE/.ci-tools/bin" >> "$GITHUB_PATH"
+      - name: Test H264 framing and malformed packet handling
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun clang++ -std=c++14 -Wall -Wextra ios/EGOProbe/tests/h264_nal_test.cpp -o /tmp/ego-h264-test
+          /tmp/ego-h264-test | tee ci-logs/h264-tests.log
+      - name: Build upstream iPhoneOS SDK without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/build/build_ios.sh 2>&1 | tee ci-logs/sdk-build.log
+      - name: Inspect Framework architectures, sizes and dependencies
+        run: python3 ios/EGOProbe/inspect_frameworks.py build_iOS_OS64/artifacts ci-output/framework-manifest.json
+      - name: Generate minimal iOS Xcode project
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk=$(find build_iOS_OS64/artifacts -type d -name OrbbecSDK.framework -print -quit)
+          test -n "$sdk"
+          python3 ios/EGOProbe/generate_project.py --frameworks "$(dirname "$sdk")"
+      - name: Compile unsigned device App
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project ios/EGOProbe/EGOProbe.xcodeproj -scheme EGOProbe \
+            -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build_iOS_probe CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY='' build 2>&1 | tee ci-logs/app-build.log
+          app=build_iOS_probe/Build/Products/Debug-iphoneos/EGOProbe.app
+          test -f "$app/EGOProbe"
+          xcrun lipo -archs "$app/EGOProbe" | tee ci-logs/app-architectures.txt
+          ditto -c -k --keepParent "$app" ci-output/EGOProbe-unsigned-device.app.zip
+          ditto -c -k --keepParent ios/EGOProbe ci-output/EGOProbe-Xcode-project.zip
+          shasum -a 256 ci-output/*.zip > ci-output/SHA256SUMS.txt
+      - name: Publish SDK artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: EGO-iOS-SDK-${{ github.run_number }}
+          path: |
+            build_iOS_OS64/artifacts/
+            ci-output/framework-manifest.json
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Publish unsigned App and complete Xcode project
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: EGO-iOS-Probe-${{ github.run_number }}
+          path: ci-output/
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Publish build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: EGO-iOS-logs-${{ github.run_number }}
+          path: |
+            ci-logs/
+            build_iOS_OS64/build/CMakeFiles/CMakeError.log
+            build_iOS_OS64/build/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: warn
+          retention-days: 30
